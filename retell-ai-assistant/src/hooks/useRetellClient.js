@@ -82,6 +82,9 @@ const useRetellClient = () => {
     [addMessage, updateLastMessage]
   );
 
+  // Ref to hold the connection timeout handle
+  const connectionTimeoutRef = useRef(null);
+
   /**
    * Start a Retell voice call.
    */
@@ -109,15 +112,33 @@ const useRetellClient = () => {
 
       setCallId(call_id);
 
-      // Get SDK instance and register event listeners
+      // Get SDK instance — remove old listeners first to avoid stacking
       const client = getRetellClient();
+      if (typeof client.removeAllListeners === 'function') {
+        client.removeAllListeners();
+      }
+
+      // ── Connection timeout (15 s) ───────────────────────────────────────
+      // If `call_started` never fires within 15 s, bail out gracefully.
+      connectionTimeoutRef.current = setTimeout(() => {
+        const status = useRetellStore.getState().callStatus;
+        if (status === 'connecting') {
+          console.error('[Retell] Connection timeout — call_started never fired.');
+          toast.error('Connection timed out. Check your API key, Agent ID, and internet connection.');
+          if (typeof client.removeAllListeners === 'function') client.removeAllListeners();
+          resetCall();
+          setConnectionStatus('error');
+        }
+      }, 15000);
 
       client.on('call_started', () => {
+        clearTimeout(connectionTimeoutRef.current);
         setCallStatus('active');
         toast.success('Voice call connected!', { icon: '🎙️' });
       });
 
       client.on('call_ended', () => {
+        clearTimeout(connectionTimeoutRef.current);
         setCallStatus('idle');
         setConnectionStatus('connected');
         setAISpeaking(false);
@@ -141,6 +162,7 @@ const useRetellClient = () => {
       });
 
       client.on('error', (error) => {
+        clearTimeout(connectionTimeoutRef.current);
         console.error('[Retell] Call error:', error);
         setError(error?.message || 'Unknown call error');
         setCallStatus('idle');
@@ -152,6 +174,7 @@ const useRetellClient = () => {
       // Start the call
       await client.startCall({ accessToken: access_token });
     } catch (err) {
+      clearTimeout(connectionTimeoutRef.current);
       console.error('[Retell] Failed to start call:', err);
       const msg = err?.response?.data?.message || err?.message || 'Failed to start call';
       setCallStatus('idle');
@@ -201,6 +224,7 @@ const useRetellClient = () => {
   // Cleanup on unmount
   useEffect(() => {
     return () => {
+      clearTimeout(connectionTimeoutRef.current);
       if (retellClientInstance) {
         try {
           retellClientInstance.stopCall();
